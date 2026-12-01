@@ -1,4 +1,4 @@
-"use strict";
+﻿"use strict";
 // Module MSP : vues et actions. Chargé à la demande (#/msp), après app.js.
 // Progression propre (MSPP, clé « revanat-msp-v1 ») ; récompenses communes (goodAnswer / badAnswer / XP).
 (function () {
@@ -13,21 +13,52 @@
   const statsP = p => { const s = { ok: 0, ko: 0, todo: 0 }; p.qcm.forEach(q => s[stOf(qid(p, q))]++); s.total = p.qcm.length; return s; };
   const bar = s => `<div class="mbar"><i class="ok" style="width:${s.ok / s.total * 100}%"></i><i class="ko" style="width:${s.ko / s.total * 100}%"></i></div><p class="small">${s.ok} réussis · ${s.ko} à revoir · ${s.todo} jamais faits (sur ${s.total})</p>`;
   const back = (h, l) => `<a class="mback" href="${h}">‹ ${esc(l)}</a>`;
+  // ---------- Statut d'apprentissage : fiches (p:id) et cas (c:id) ----------
+  const ST = [["○", "Non ouverte"], ["👀", "Lue"], ["📗", "Apprise"], ["🏆", "Maîtrisée"]];
+  const stM = k => MSPP["st:" + k] || 0;
+  const seenM = k => { if (!stM(k)) { MSPP["st:" + k] = 1; save(K_MSP, MSPP); } };
+  const stBadge = k => { const s = stM(k); return `<span class="mst s${s}" title="${ST[s][1]}">${ST[s][0]} ${ST[s][1]}</span>`; };
+  const stPick = (k, help) => `<div class="mstbox"><p class="small">${help || "Où en es-tu ?"}</p><div class="chips mstp">${ST.map(([i, l], n) => `<button data-act="mspSt" data-k="${k}" data-v="${n}" class="${stM(k) === n ? "on" : ""}">${i} ${l}</button>`).join("")}</div></div>`;
+  // ---------- Bébés MSP : un bébé par pathologie apprise ; il grandit en te posant des questions sur SA pathologie ----------
+  const BB_STEPS = [0, 1, 2, 4, 6, 9]; // séances réussies (≥ 4/5) pour chaque âge ; une séance par jour et par bébé
+  const bbOf = pid => MSPP["bb:" + pid];
+  const bbStage = b => { let k = 0; BB_STEPS.forEach((s, i) => { if ((b.g || 0) >= s) k = i; }); return Math.min(k, (ART.HSTAGES || []).length - 1); };
+  const bbAge = b => { const a = ANIMAL_BY_ID[b.kid]; return ((a && a.ages) || ART.HSTAGES || [])[bbStage(b)] || ""; };
+  const bbSvg = (b, cls) => { const a = ANIMAL_BY_ID[b.kid]; return a ? ART.renderSvg(a, cls || "pet-svg", { stg: bbStage(b) }, null, esc) : ""; };
+  const bbReady = b => b.day !== todayKey();
+  function unlockBaby(pid) {
+    if (bbOf(pid) || !P(pid)) return;
+    const used = new Set(Object.keys(MSPP).filter(k => k.startsWith("bb:")).map(k => MSPP[k].kid));
+    const pool = KIDS.filter(a => !used.has(a.id)), L = pool.length ? pool : KIDS; if (!L.length) return;
+    let h = 0; for (const ch of pid) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    const a = L[h % L.length]; MSPP["bb:" + pid] = { kid: a.id, g: 0, day: null, t: Date.now() }; save(K_MSP, MSPP);
+    modal(`<h2>👶 Un bébé est né !</h2><div class="center">${bbSvg(MSPP["bb:" + pid], "pet-svg big")}</div><p><b>${esc(a.name)}</b> est le bébé de ta fiche « ${esc(P(pid).court)} ». Il ne mange pas de croquettes : il grandit quand tu réponds juste à ses questions sur sa pathologie (une séance de 5 questions par jour, 4 bonnes réponses pour grandir).</p><div class="actions center"><button class="primary" data-act="mspBbAsk" data-p="${pid}">Répondre à ses questions</button><button data-act="closeM">Plus tard</button></div>`);
+  }
+  function bbBlock(p) {
+    const b = bbOf(p.id); if (!b) return stM("p:" + p.id) < 2 ? `<p class="small">👶 Classe cette fiche « apprise » pour faire naître son bébé.</p>` : "";
+    const st = bbStage(b), max = st >= BB_STEPS.length - 1;
+    return `<div class="mbb">${bbSvg(b, "pet-svg")}<div><b>${esc(ANIMAL_BY_ID[b.kid].name)}</b> · ${esc(bbAge(b))}<p class="small">${max ? "A fini de grandir : tu maîtrises sa pathologie ! 🎓" : bbReady(b) ? "💬 « J'ai 5 questions sur ma pathologie ! »" : "Ses prochaines questions : demain."}</p>${!max && bbReady(b) ? `<button class="primary sm" data-act="mspBbAsk" data-p="${p.id}">Répondre à ses questions</button>` : ""}</div></div>`;
+  }
+  function bebes() {
+    const L = Object.keys(MSPP).filter(k => k.startsWith("bb:")).map(k => [k.slice(3), MSPP[k]]).filter(([pid]) => P(pid));
+    return `${back("#/msp", "MSP")}<section class="card"><h2>👶 Mes bébés MSP</h2><p class="small">Un bébé naît pour chaque pathologie classée « apprise ». Chaque jour, il te pose 5 questions sur SA pathologie : 4 bonnes réponses et il grandit (6 mois → 9 ans). Quand il a fini de grandir, tu maîtrises la fiche.</p></section>
+      ${L.length ? `<section class="card">${L.map(([pid, b]) => `<div class="mbb">${bbSvg(b, "pet-svg")}<div><b>${esc(ANIMAL_BY_ID[b.kid].name)}</b> · ${esc(bbAge(b))}<br><a href="#/msp/p/${pid}">${esc(P(pid).court)}</a><p class="small">${bbStage(b) >= BB_STEPS.length - 1 ? "A fini de grandir 🎓" : bbReady(b) ? "💬 a des questions pour toi" : "questions : demain"}</p>${bbStage(b) < BB_STEPS.length - 1 && bbReady(b) ? `<button class="primary sm" data-act="mspBbAsk" data-p="${pid}">Répondre</button>` : ""}</div></div>`).join("")}</section>` : `<section class="card"><p>Pas encore de bébé : classe une fiche « 📗 apprise ».</p></section>`}`;
+  }
   let Q = null, CAS = null, AT = { hemi: "D", aphasie: true, aide: "quadri", aideCote: "G", afo: "D", douleurs: [], cicatrices: [], oedeme: [], escarre: [] }, QOPT = { part: "", pool: "all", n: 20 };
 
   // ---------------- Accueil ----------------
   function home() {
     const all = Object.values(M.PATHOS).filter(p => p.cell), tot = all.reduce((t, p) => t + p.qcm.length, 0), ok = all.reduce((t, p) => t + statsP(p).ok, 0);
     return `<section class="card mhero"><h2>🩺 Révisions MSP</h2><p class="small">Progression MSP : ${ok}/${tot} QCM réussis. Elle est séparée de l'anatomie ; les animaux, enfants, croquettes et l'XP gagnés ici sont communs.</p>
-      <div class="actions"><a class="btn primary" href="#/msp/examen">🎓 Examen blanc (cas au hasard, chrono)</a><a class="btn" href="#/msp/cours">📚 Mes cours</a><a class="btn" href="#/msp/cherche">🔎 Rechercher dans mes cours</a><a class="btn" href="#/msp/tous-cas">📋 Tous les cas (${Object.values(M.PATHOS).filter(p => p.cell).reduce((t, p) => t + p.cas.length, 0)})</a><a class="btn" href="#/msp/patients">🧍 Catalogue des patients</a><a class="btn" href="#/msp/atelier">🎨 Atelier : dessiner un patient</a><a class="btn" href="#/msp/tests">🧪 Tests et échelles</a><a class="btn" href="#/msp/remarques">⚠️ Remarques MSP (${(M.REMARQUES || []).length})</a></div></section>
+      <div class="actions"><a class="btn primary" href="#/msp/examen">🎓 Examen blanc (cas au hasard, chrono)</a><a class="btn" href="#/msp/cours">📚 Mes cours</a><a class="btn" href="#/msp/cherche">🔎 Rechercher dans mes cours</a><a class="btn" href="#/msp/tous-cas">📋 Tous les cas (${Object.values(M.PATHOS).filter(p => p.cell).reduce((t, p) => t + p.cas.length, 0)})</a><a class="btn" href="#/msp/bebes">👶 Mes bébés MSP (${Object.keys(MSPP).filter(k => k.startsWith("bb:")).length})</a><a class="btn" href="#/msp/patients">🧍 Catalogue des patients</a><a class="btn" href="#/msp/atelier">🎨 Atelier : dessiner un patient</a><a class="btn" href="#/msp/tests">🧪 Tests et échelles</a><a class="btn" href="#/msp/remarques">⚠️ Remarques MSP (${(M.REMARQUES || []).length})</a></div></section>
       ${M.CELLS.map(c => `<details class="card fold" ${c.pathos.length ? "open" : ""}><summary>${c.ico} ${esc(c.nom)} <span class="small">${c.pathos.length} disponible${c.pathos.length > 1 ? "s" : ""}</span></summary>
-        ${c.pathos.map(id => { const p = P(id), s = statsP(p); return `<a class="mpcard" href="#/msp/p/${id}">${draw(p.patients[0].attrs, "sm")}<span><b>${esc(p.titre)}</b>${bar(s)}</span></a>`; }).join("")}
+        ${c.pathos.map(id => { const p = P(id), s = statsP(p); return `<a class="mpcard" href="#/msp/p/${id}">${draw(p.patients[0].attrs, "sm")}<span><b>${esc(p.titre)}</b> ${stBadge("p:" + id)}${bbOf(id) ? " 👶" : ""}${bar(s)}</span></a>`; }).join("")}
         ${c.bientot.length ? `<p class="small">Bientôt : ${c.bientot.map(esc).join(" · ")}</p>` : ""}</details>`).join("")}`;
   }
   // ---------------- Page d'une pathologie ----------------
   function pathoHome(p) {
     const s = statsP(p);
-    return `${back("#/msp", "MSP")}<section class="card"><div class="mph">${draw(p.patients[0].attrs)}<div><h2>${esc(p.titre)}</h2>${bar(s)}${p.statut ? `<p class="small warn">${esc(p.statut)}</p>` : ""}</div></div></section>
+    return `${back("#/msp", "MSP")}<section class="card"><div class="mph">${draw(p.patients[0].attrs)}<div><h2>${esc(p.titre)}</h2>${bar(s)}${p.statut ? `<p class="small warn">${esc(p.statut)}</p>` : ""}</div></div>${stPick("p:" + p.id, "Où en es-tu sur cette pathologie ? (« apprise » fait naître son bébé)")}${bbBlock(p)}</section>
       <div class="mgrid4">
         <a class="card mtile" href="#/msp/p/${p.id}/resume"><span>⚡</span><b>Résumé rapide</b><span class="small">L'essentiel en ${p.resume.length} points</span></a>
         <a class="card mtile" href="#/msp/p/${p.id}/pro"><span>🎓</span><b>Pro de la pathologie</b><span class="small">${p.pro.length} chapitres dépliables</span></a>
@@ -37,9 +68,9 @@
       </div>
       <section class="card"><h3>Patients illustrés</h3><div class="mpats">${p.patients.map(x => `<a href="#/msp/patient/${p.id}/${x.id}">${draw(x.attrs, "sm")}<span class="small">${esc(x.nom)}</span>${x.origine === "invente" ? `<span class="mtag inv">illustration</span>` : `<span class="mtag">cas de cours</span>`}</a>`).join("")}</div></section>`;
   }
-  const resume = p => `${back("#/msp/p/" + p.id, p.court)}<section class="card"><h2>⚡ ${esc(p.court)} : résumé rapide</h2><ul class="mres">${p.resume.map(x => `<li>${x}</li>`).join("")}</ul>${srcList(p.pro.flatMap(s => s.src))}</section>`;
-  const pro = p => `${back("#/msp/p/" + p.id, p.court)}<section class="card"><h2>🎓 ${esc(p.court)} : pro de la pathologie</h2><p class="small">Touche un chapitre pour le déplier. Chaque chapitre a ses QCM.</p></section>
-    ${p.pro.map(s => `<details class="card fold mpro" id="pro-${s.id}"><summary>${esc(s.titre)}</summary><div class="mtxt">${s.html}</div>${srcList(s.src)}<div class="actions"><button class="sm" data-act="mspQ" data-p="${p.id}" data-part="${s.id}" data-pool="all">✅ QCM de ce chapitre (${p.qcm.filter(q => q.part === s.id).length})</button></div></details>`).join("")}`;
+  const resume = p => (seenM("p:" + p.id), `${back("#/msp/p/" + p.id, p.court)}<section class="card"><h2>⚡ ${esc(p.court)} : résumé rapide</h2><ul class="mres">${p.resume.map(x => `<li>${x}</li>`).join("")}</ul>${srcList(p.pro.flatMap(s => s.src))}</section>`);
+  const pro = p => (seenM("p:" + p.id), `${back("#/msp/p/" + p.id, p.court)}<section class="card"><h2>🎓 ${esc(p.court)} : pro de la pathologie</h2><p class="small">Touche un chapitre pour le déplier. Chaque chapitre a ses QCM.</p></section>
+    ${p.pro.map(s => `<details class="card fold mpro" id="pro-${s.id}"><summary>${esc(s.titre)}</summary><div class="mtxt">${s.html}</div>${srcList(s.src)}<div class="actions"><button class="sm" data-act="mspQ" data-p="${p.id}" data-part="${s.id}" data-pool="all">✅ QCM de ce chapitre (${p.qcm.filter(q => q.part === s.id).length})</button></div></details>`).join("")}`);
   // ---------------- QCM ----------------
   function qcmMenu(p) {
     const pool = k => p.qcm.filter(q => (!QOPT.part || q.part === QOPT.part) && (k === "all" || stOf(qid(p, q)) === k)).length;
@@ -58,6 +89,10 @@
   function quiz() {
     if (!Q) return `<div class="card">Aucune série en cours. <a href="#/msp">Retour</a></div>`;
     const p = P(Q.p);
+    if (Q.pos >= Q.ids.length && Q.bb && !Q.bbDone) { // fin d'une séance de questions du bébé
+      Q.bbDone = true; const b = bbOf(Q.bb); if (b) { const st0 = bbStage(b); b.day = todayKey(); if (Q.ok >= 4) b.g = (b.g || 0) + 1; save(K_MSP, MSPP);
+        const st1 = bbStage(b); Q.won.unshift(Q.ok >= 4 ? (st1 > st0 ? `👶 ${ANIMAL_BY_ID[b.kid].name} a grandi : ${bbAge(b)} !` : `👶 ${ANIMAL_BY_ID[b.kid].name} est content : encore un peu et il grandit !`) : `👶 ${ANIMAL_BY_ID[b.kid].name} n'a pas grandi (${Q.ok}/5) : relis la fiche, il revient demain.`);
+        if (st1 >= BB_STEPS.length - 1 && stM("p:" + Q.bb) < 3) { MSPP["st:p:" + Q.bb] = 3; save(K_MSP, MSPP); Q.won.unshift("🏆 Fiche maîtrisée !"); } } }
     if (Q.pos >= Q.ids.length) { const t = Q.ok + Q.ko;
       return `<section class="card bilan"><h2>Série MSP terminée</h2><p class="big">${Q.ok} / ${t} bonnes réponses</p>${Q.xp ? `<p class="big">✨ +${Q.xp} XP</p>` : ""}${Q.won.length ? `<p>${Q.won.map(esc).join("<br>")}</p>` : ""}<div class="actions"><a class="btn primary" href="${Q.back}">Retour</a>${Q.ko ? `<button data-act="mspQ" data-p="${p.id}" data-part="" data-pool="ko">Refaire mes échecs</button>` : ""}</div></section>`; }
     const q = p.qcm.find(x => x.id === Q.ids[Q.pos]), multi = q.a.length > 1, sec = p.pro.find(s => s.id === q.part);
@@ -87,7 +122,7 @@
   }
   // ---------------- Cas cliniques ----------------
   function casList(p) {
-    const grp = (o, t, h) => { const L = p.cas.filter(c => c.origine === o); return L.length ? `<section class="card"><h3>${t}</h3><p class="small">${h}</p>${L.map(c => `<a class="mpcard" href="#/msp/cas/${p.id}/${c.id}">${draw(pat(p, c.patient).attrs, "sm")}<span><b>${esc(c.titre)}</b><span class="small">${c.etapes.length} étapes</span></span></a>`).join("")}</section>` : ""; };
+    const grp = (o, t, h) => { const L = p.cas.filter(c => c.origine === o); return L.length ? `<section class="card"><h3>${t}</h3><p class="small">${h}</p>${L.map(c => `<a class="mpcard" href="#/msp/cas/${p.id}/${c.id}">${draw(pat(p, c.patient).attrs, "sm")}<span><b>${esc(c.titre)}</b> ${stBadge("c:" + c.id)}<span class="small">${c.etapes.length} étapes${MSPP["kib:" + c.id] ? " · 🥣 croquette gagnée" : " · 🥣 1 croquette à gagner"}</span></span></a>`).join("")}</section>` : ""; };
     return `${back("#/msp/p/" + p.id, p.court)}${grp("cours", "📘 Cas de cours (tes comptes rendus MSP)", "Tirés directement de tes cours : les données sont celles du CR.")}${grp("invente", "🧪 Cas inventés (prudence)", "Construits uniquement à partir de tes supports, pour s'entraîner. Les propositions qui ne viennent pas de tes cours sont signalées.")}`;
   }
   // ---------------- Examen blanc ----------------
@@ -143,12 +178,14 @@
   }
   function casView(p, c) {
     if (!CAS || CAS.id !== c.id) CAS = { id: c.id, step: 0, pick: [], done: false, sc: [] };
-    if (EX && EX.c !== c.id) EX = null;
+    if (EX && EX.c !== c.id) EX = null; seenM("c:" + c.id);
     const e = c.etapes[CAS.step], last = CAS.step >= c.etapes.length;
     const timer = EX ? (() => { const left = EX.dur * 60 - (Date.now() - EX.t0) / 1000; return `<p class="${left < 0 ? "warn" : ""}">🎓 Examen blanc · ⏱ <b id="mexT" data-end="${EX.t0 + EX.dur * 60000}">${left < 0 ? "-" : ""}${mmss(Math.abs(left))}</b> restantes</p>`; })() : "";
     const head = `${back("#/msp/p/" + p.id + "/cas", "Cas cliniques")}<section class="card"><div class="mph">${draw(pat(p, c.patient).attrs)}<div><h2>${esc(c.titre)}</h2><p>${esc(c.fiche)}</p>${timer}<p class="small">${c.origine === "invente" ? "🧪 Cas inventé (prudence)" : "📘 Cas de cours"} · étape ${Math.min(CAS.step + 1, c.etapes.length)}/${c.etapes.length}</p></div></div></section>`;
     if (last) { const res = EX ? examResult(c) : ""; if (EX) EX.fini = true;
-      return head + res + `<section class="card"><h2>Cas terminé 🎉</h2>${srcList(c.src)}<div class="actions"><button data-act="mspCasReset">Recommencer</button>${EX ? `<button class="primary" data-act="mspExGo" data-c="${EX.cell}" data-o="cours">Nouvel examen blanc</button>` : ""}<a class="btn primary" href="#/msp/p/${p.id}/cas">Autres cas</a></div></section>`; }
+      // une croquette par patient MSP (la première fois qu'on termine son cas) ; le cas passe « appris »
+      let kib = CAS.kib || ""; if (!MSPP["kib:" + c.id]) { MSPP["kib:" + c.id] = 1; if (stM("c:" + c.id) < 2) MSPP["st:c:" + c.id] = 2; save(K_MSP, MSPP); DAILY.kibbles = (DAILY.kibbles || 0) + 1; save(K_DAILY, DAILY); kib = CAS.kib = `<p class="big">🥣 +1 croquette pour ce patient !</p>`; }
+      return head + res + `<section class="card"><h2>Cas terminé 🎉</h2>${kib}${stPick("c:" + c.id, "Ce cas : tu le maîtrises ?")}${srcList(c.src)}<div class="actions"><button data-act="mspCasReset">Recommencer</button>${EX ? `<button class="primary" data-act="mspExGo" data-c="${EX.cell}" data-o="cours">Nouvel examen blanc</button>` : ""}<a class="btn primary" href="#/msp/p/${p.id}/cas">Autres cas</a></div></section>`; }
     const nextBtn = `<div class="actions sticky"><button class="primary grow" data-act="mspCasNext">Étape suivante ›</button></div>`;
     if (e.type === "lecture") return head + `<section class="card"><h3>${esc(e.titre)}</h3><div class="mtxt">${e.html}</div>${nextBtn}</section>`;
     if (e.type === "anamnese") {
@@ -310,6 +347,7 @@
     const [a, b, c] = r;
     if (!a) return { title: "MSP", html: home() };
     if (a === "quiz") return { title: "QCM MSP", html: quiz() };
+    if (a === "bebes") return { title: "Mes bébés MSP", html: bebes() };
     if (a === "cours") return { title: "Mes cours", html: coursHome() };
     if (a === "cherche") return { title: "Recherche", html: chercheView() };
     if (a === "doc") return { title: "Cours", html: docView(b, +c || 0) };
@@ -338,6 +376,11 @@
     mspPick: el => { const i = +el.dataset.i; if (!CAS || CAS.done) return; CAS.pick = CAS.pick.includes(i) ? CAS.pick.filter(x => x !== i) : [...CAS.pick, i]; render(); },
     mspCasCheck: () => { if (!CAS) return; const c = curCas(); if (c && c.etapes[CAS.step]) (CAS.sc ||= [])[CAS.step] = scoreStep(c.etapes[CAS.step], CAS.pick); CAS.done = true; render(); },
     mspExGo: el => examGo(el.dataset.c, el.dataset.o),
+    mspSt: el => { const k = el.dataset.k, v = +el.dataset.v; MSPP["st:" + k] = v; save(K_MSP, MSPP); render(); if (k.startsWith("p:") && v >= 2) unlockBaby(k.slice(2)); },
+    mspBbAsk: el => { const pid = el.dataset.p, p = P(pid), b = bbOf(pid); document.querySelector(".modal")?.remove(); if (!p || !b) return; if (!bbReady(b)) return toast("Ses prochaines questions : demain !");
+      // 5 questions sur SA pathologie : d'abord les échecs et les jamais faites
+      const ko = p.qcm.filter(q => stOf(qid(p, q)) !== "ok"), L = shuffle2(ko.length >= 5 ? ko : p.qcm).slice(0, 5); if (!L.length) return toast("Cette fiche n'a pas encore de QCM.");
+      Q = { p: pid, ids: L.map(q => q.id), pos: 0, ok: 0, ko: 0, xp: 0, won: [], back: "#/msp/p/" + pid, bb: pid }; nextQ(); location.hash = "#/msp/quiz"; render(); },
     mspFind: () => runFind(($("#mspq") || {}).value || ""),
     mspCasNext: () => { if (!CAS) return; CAS.step++; CAS.pick = []; CAS.done = false; render(); window.scrollTo(0, 0); },
     mspCasReset: () => { if (CAS) { CAS.step = 0; CAS.pick = []; CAS.done = false; CAS.sc = []; } if (EX) EX = null; render(); },
